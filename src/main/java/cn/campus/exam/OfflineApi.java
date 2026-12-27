@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.*;
 import java.io.*;
 import java.net.*;
 import java.net.http.*;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
 import static java.net.http.HttpRequest.*;
@@ -17,16 +18,30 @@ final class OfflineApi {
     private static synchronized HttpClient client() throws IOException {
         // Do not initialize network I/O while loading an offline journal or scoring.
         if (submissionClient == null)
-            submissionClient = ClientUpdate.connection(ClientUpdate.DIST).build();
+            submissionClient = ClientUpdate.connection(ClientUpdate.activeConfigDir()).build();
         return submissionClient;
+    }
+    static synchronized void resetClient() {
+        submissionClient = null;
     }
     private final HttpClient session;
     final String server;
 
     OfflineApi(String address) throws Exception {
-        server = ClientUpdate.endpoint(ClientUpdate.DIST,client(),address);
-        session = ClientUpdate.connection(ClientUpdate.DIST)
+        Path dir = ClientUpdate.activeConfigDir();
+        server = ClientUpdate.endpoint(dir,client(),address);
+        session = ClientUpdate.connection(dir)
                 .cookieHandler(new CookieManager(null,CookiePolicy.ACCEPT_ORIGINAL_SERVER)).build();
+    }
+    private OfflineApi(String verifiedServer, Path dir) throws Exception {
+        server = verifiedServer;
+        session = ClientUpdate.connection(dir)
+                .cookieHandler(new CookieManager(null,CookiePolicy.ACCEPT_ORIGINAL_SERVER)).build();
+    }
+    static OfflineApi connect(String address) throws Exception {
+        Path dir = ClientUpdate.writableConfigDir();
+        String verified = ClientUpdate.resolveAndAdopt(dir, address);
+        return new OfflineApi(verified, ClientUpdate.activeConfigDir());
     }
 
     static String validated(String address) throws IOException {
@@ -136,7 +151,7 @@ final class OfflineApi {
         // A student can also type the new HTTPS port when the room blocks UDP discovery.
         String recent=connectedServer;
         if(recent!=null && recent.startsWith("https://") && ClientUpdate.sameHost(server,recent))server=recent;
-        String endpoint=ClientUpdate.endpoint(ClientUpdate.DIST,client(),server);
+        String endpoint=ClientUpdate.endpoint(ClientUpdate.activeConfigDir(),client(),server);
         var request = HttpRequest.newBuilder(URI.create(endpoint+"/api/attempts/"+attempt+"/submit"))
                 .header("X-Submit-Token",token).header("Content-Type","multipart/form-data; boundary="+sep)
                 .timeout(Duration.ofSeconds(40)).POST(body).build();

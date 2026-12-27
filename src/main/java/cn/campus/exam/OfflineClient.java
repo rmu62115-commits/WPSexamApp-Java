@@ -43,7 +43,7 @@ public final class OfflineClient {
     public static void main(String[] args) {
         String address=Arrays.stream(args).filter(x->x.startsWith("http://")||x.startsWith("https://"))
                 .findFirst().orElseGet(()->{
-                    String preset=ClientUpdate.configured(ClientUpdate.DIST);
+                    String preset=ClientUpdate.configured(ClientUpdate.activeConfigDir());
                     return preset.isEmpty()?ClientUpdate.demo():preset;
                 });
         System.setProperty("java.awt.headless","false");
@@ -99,6 +99,47 @@ public final class OfflineClient {
         uploads.scheduleWithFixedDelay(this::sendAll,1,10,TimeUnit.SECONDS);
         new Timer(500,e->tick()).start();
         link.scheduleWithFixedDelay(this::keepOnline,15,15,TimeUnit.SECONDS);
+        autoDiscover();
+    }
+
+    private void autoDiscover(){
+        int version=revision;
+        String initial=address();
+        web.execute(()->{
+            try{
+                Path dir=ClientUpdate.writableConfigDir();
+                if(!initial.isEmpty()&&ClientUpdate.adopt(dir,initial)){
+                    SwingUtilities.invokeLater(()->{
+                        if(version==revision&&!busy)info("已连接机房教师端："+initial,false);
+                    });
+                    return;
+                }
+                var found=ClientUpdate.discoverAll();
+                if(found.size()==1&&ClientUpdate.adopt(dir,found.get(0))){
+                    String url=found.get(0);
+                    SwingUtilities.invokeLater(()->{
+                        if(version==revision&&!busy){
+                            if(address().equals(initial))server.setText(url);
+                            info("已自动发现教师端并更新证书："+url,false);
+                        }
+                    });
+                }else if(found.size()>1){
+                    SwingUtilities.invokeLater(()->{
+                        if(version==revision&&!busy)info("发现 "+found.size()+" 个机房服务，请点击“自动查找”选择本班教师机。",false);
+                    });
+                }else if(initial.isEmpty()){
+                    String local=ClientUpdate.demo();
+                    if(!local.isEmpty()&&ClientUpdate.adopt(dir,local)){
+                        SwingUtilities.invokeLater(()->{
+                            if(version==revision&&!busy&&address().isEmpty()){
+                                server.setText(local);
+                                info("已自动连接本机演示服务："+local,false);
+                            }
+                        });
+                    }
+                }
+            }catch(Exception ignored){}
+        });
     }
 
     private void keepOnline(){
@@ -109,11 +150,33 @@ public final class OfflineClient {
         }));
     }
     private void discover(){
-        work(web,"正在查找机房服务…",RoomDiscovery::find,addresses->{
-            if(addresses.isEmpty()){info("没有收到教师端回应，可手动填写学生端地址或使用老师发放的专用包。",true);return;}
-            Object chosen=JOptionPane.showInputDialog(frame,"请核对老师公布的学生端地址，再输入学号和姓名。","找到机房服务",
+        work(web,"正在查找机房服务并获取证书…",()->{
+            var addresses=ClientUpdate.discoverAll();
+            if(addresses.size()==1){
+                String url=addresses.get(0);
+                if(ClientUpdate.adopt(ClientUpdate.writableConfigDir(),url))return java.util.List.of("ADOPTED",url);
+            }
+            return addresses;
+        },addresses->{
+            if(addresses.isEmpty()){info("没有收到教师端回应，可确认教师端已启动或手动填写学生端地址。",true);return;}
+            if(addresses.size()==2&&"ADOPTED".equals(addresses.get(0))){
+                server.setText(addresses.get(1));
+                info("已自动发现并更新教师端地址与证书："+addresses.get(1),false);
+                return;
+            }
+            Object chosen=JOptionPane.showInputDialog(frame,"请选择本班教师端地址，选定后将自动获取证书。","找到机房服务",
                     JOptionPane.QUESTION_MESSAGE,null,addresses.toArray(),addresses.get(0));
-            if(chosen!=null)server.setText(chosen.toString());
+            if(chosen!=null){
+                String url=chosen.toString();
+                work(web,"正在核验并保存教师端证书…",()->{
+                    if(!ClientUpdate.adopt(ClientUpdate.writableConfigDir(),url))
+                        throw new java.io.IOException("所选地址不是有效的学生端服务");
+                    return url;
+                },verified->{
+                    server.setText(verified);
+                    info("已自动获取教师端证书："+verified,false);
+                });
+            }
         });
     }
 
@@ -189,14 +252,14 @@ public final class OfflineClient {
         panel.add(split);
         view(panel);
         frame.getRootPane().setDefaultButton(enter);
-        info("本窗口仅供学生登录。请填写老师公布的学生端地址，机房专用包会自动填入。",false);
+        info("本窗口仅供学生登录。启动时会自动查找教师端并获取证书，也可留空地址直接登录。",false);
         number.requestFocusInWindow();
     }
 
     private String address() { return server.getText().strip().replaceFirst("/+$",""); }
-    private boolean validFields() {
-        if (name.getText().isBlank()||number.getText().isBlank()||address().isBlank()) {
-            info("请填写学生端地址、学号和姓名",true);
+    private boolean validFields(boolean requireAddress) {
+        if (name.getText().isBlank()||number.getText().isBlank()||(requireAddress&&address().isBlank())) {
+            info(requireAddress?"请填写学生端地址、学号和姓名":"请填写学号和姓名",true);
             return false;
         }
         return true;
@@ -206,15 +269,15 @@ public final class OfflineClient {
                 .filter(j->j.data.phase!=SYNCED).min(Comparator.comparingInt(j->j.running()?0:1));
     }
     private void recover() {
-        if (!busy && validFields()) cached().ifPresentOrElse(this::exam,
+        if (!busy && validFields(true)) cached().ifPresentOrElse(this::exam,
                 ()->info("本机没有该身份的未完成或待同步考试。已同步的成绩可在网页端查看。",true));
     }
     private void signIn() {
-        if (!validFields() || busy) return;
-        if (cached().filter(OfflineAttempt::running).isPresent()) { recover(); return; }
+        if (!validFields(false) || busy) return;
+        if (!address().isEmpty() && cached().filter(OfflineAttempt::running).isPresent()) { recover(); return; }
         String a=address(),n=number.getText().strip(),s=name.getText().strip();
-        work(web,"正在连接教师端…",()->{
-            OfflineApi conn=new OfflineApi(a);
+        work(web,a.isEmpty()?"正在自动查找机房教师端…":"正在连接教师端…",()->{
+            OfflineApi conn=OfflineApi.connect(a);
             return Map.entry(conn,conn.login(n,s));
         },result->{
             api=result.getKey(); user=result.getValue();link.execute(this::keepOnline);

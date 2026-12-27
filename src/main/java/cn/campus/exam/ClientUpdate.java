@@ -18,6 +18,21 @@ final class ClientUpdate {
     static final Path DIST=Path.of("dist");
     static final long LIMIT=128L<<20;
     record Release(String version,long size,String sha256){}
+    private static Path fallbackDir(){
+        return Path.of(System.getProperty("wps.client.dir","student-data"));
+    }
+    static Path activeConfigDir(){
+        Path fallback=fallbackDir();
+        if(!configured(fallback).isEmpty())return fallback;
+        if(!configured(DIST).isEmpty())return DIST;
+        return writableConfigDir();
+    }
+    static Path writableConfigDir(){
+        try{
+            if(Files.isDirectory(DIST)&&Files.isWritable(DIST))return DIST;
+        }catch(SecurityException ignored){}
+        return fallbackDir();
+    }
     static String configured(Path dir){
         try{
             var addr=Files.readString(dir.resolve("server.txt")).strip();
@@ -84,6 +99,9 @@ final class ClientUpdate {
         try(var in=Files.newInputStream(dir.resolve("teacher.cer"))){
             leaf=(X509Certificate)CertificateFactory.getInstance("X.509").generateCertificate(in);
         }
+        return trust(leaf);
+    }
+    static SSLContext trust(X509Certificate leaf)throws Exception{
         leaf.checkValidity();
         var store=KeyStore.getInstance("PKCS12");
         store.load(null,null);store.setCertificateEntry("teacher",leaf);
@@ -91,6 +109,124 @@ final class ClientUpdate {
         tm.init(store);
         var ctx=SSLContext.getInstance("TLS");ctx.init(null,tm.getTrustManagers(),null);
         return ctx;
+    }
+    private static void saveAtomic(Path file,byte[] bytes)throws IOException{
+        Files.createDirectories(file.getParent());
+        Path tmp=Files.createTempFile(file.getParent(),"cfg-",".tmp");
+        try{
+            Files.write(tmp,bytes);
+            try{Files.move(tmp,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}
+            catch(AtomicMoveNotSupportedException e){Files.move(tmp,file,StandardCopyOption.REPLACE_EXISTING);}
+        }finally{Files.deleteIfExists(tmp);}
+    }
+    private static void saveConfig(Path dir,String server,X509Certificate leaf)throws Exception{
+        Path target=dir;
+        try{
+            if(leaf!=null)saveAtomic(target.resolve("teacher.cer"),leaf.getEncoded());
+            saveAtomic(target.resolve("server.txt"),server.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }catch(IOException readOnly){
+            Path fallback=fallbackDir();
+            if(fallback.toAbsolutePath().normalize().equals(target.toAbsolutePath().normalize()))throw readOnly;
+            if(leaf!=null)saveAtomic(fallback.resolve("teacher.cer"),leaf.getEncoded());
+            saveAtomic(fallback.resolve("server.txt"),server.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+    }
+    static X509Certificate fetchCertificate(String address)throws Exception{
+        String server=OfflineApi.validated(address);
+        if(!server.startsWith("https://"))throw new IOException("仅支持从 HTTPS 教师端获取证书");
+        URI uri=URI.create(server);
+        int port=uri.getPort()>0?uri.getPort():443;
+        var captured=new X509Certificate[1];
+        X509TrustManager probe=new X509TrustManager(){
+            @Override public void checkClientTrusted(X509Certificate[] chain,String authType){}
+            @Override public void checkServerTrusted(X509Certificate[] chain,String authType){
+                if(chain!=null&&chain.length>0)captured[0]=chain[0];
+            }
+            @Override public X509Certificate[] getAcceptedIssuers(){return new X509Certificate[0];}
+        };
+        var ctx=SSLContext.getInstance("TLS");
+        ctx.init(null,new TrustManager[]{probe},null);
+        try(var socket=(SSLSocket)ctx.getSocketFactory().createSocket()){
+            socket.connect(new java.net.InetSocketAddress(uri.getHost(),port),3000);
+            socket.setSoTimeout(3000);
+            socket.startHandshake();
+        }
+        X509Certificate leaf=captured[0];
+        if(leaf==null)throw new IOException("教师端未提供有效证书");
+        leaf.checkValidity();
+        List<String> eku=leaf.getExtendedKeyUsage();
+        if(eku!=null&&!eku.contains("1.3.6.1.5.5.7.3.1"))
+            throw new IOException("服务器证书用途不匹配");
+        return leaf;
+    }
+    static boolean adopt(Path dir,String address)throws Exception{
+        String server=OfflineApi.validated(address);
+        if(!server.startsWith("https://")){
+            var plain=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3))
+                    .followRedirects(HttpClient.Redirect.NEVER).build();
+            return student(plain,server);
+        }
+        try{
+            if(Files.isRegularFile(dir.resolve("teacher.cer"))){
+                var existing=connection(dir).build();
+                if(student(existing,server)){
+                    if(!server.equals(configured(dir))){
+                        try{saveConfig(dir,server,null);}catch(IOException ignored){}
+                    }
+                    return true;
+                }
+            }
+        }catch(Exception ignored){}
+        X509Certificate leaf;
+        try{leaf=fetchCertificate(server);}
+        catch(Exception e){return false;}
+        var pinned=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3))
+                .followRedirects(HttpClient.Redirect.NEVER).sslContext(trust(leaf)).build();
+        if(!student(pinned,server))return false;
+        saveConfig(dir,server,leaf);
+        OfflineApi.resetClient();
+        return true;
+    }
+    static List<String> discoverAll()throws Exception{
+        var found=new LinkedHashSet<>(RoomDiscovery.find());
+        if(found.isEmpty())found.addAll(RoomDiscovery.findAt("127.0.0.1"));
+        return List.copyOf(found);
+    }
+    static String resolveAndAdopt(Path dir,String address)throws Exception{
+        String trimmed=address==null?"":address.strip().replaceFirst("/+$","");
+        if(!trimmed.isEmpty()){
+            String server=OfflineApi.validated(trimmed);
+            if(adopt(dir,server))return server;
+            String host=URI.create(server).getHost();
+            if(server.startsWith("https://")&&host.matches("[0-9.]+")){
+                for(String next:RoomDiscovery.findAt(host)){
+                    if(!next.equals(server)&&adopt(dir,next))return next;
+                }
+            }else if(!server.startsWith("https://")){
+                String local=demo();
+                if(!local.isEmpty()&&sameHost(server,local)&&adopt(dir,local))return local;
+            }
+        }
+        List<String> discovered=discoverAll();
+        if(discovered.size()==1){
+            String candidate=discovered.get(0);
+            if(adopt(dir,candidate))return candidate;
+        }else if(discovered.size()>1){
+            if(!trimmed.isEmpty()){
+                try{
+                    String wantedHost=URI.create(OfflineApi.validated(trimmed)).getHost();
+                    for(String candidate:discovered){
+                        if(wantedHost.equals(URI.create(candidate).getHost())&&adopt(dir,candidate))return candidate;
+                    }
+                }catch(Exception ignored){}
+            }
+            throw new IOException("发现多个机房服务，请点击“自动查找”选择本班教师机");
+        }
+        if(trimmed.isEmpty()){
+            String local=demo();
+            if(!local.isEmpty()&&adopt(dir,local))return local;
+        }
+        throw new IOException("未找到可用的机房教师端，请确认教师端已启动且在同一局域网内");
     }
     static String digest(Path file)throws Exception{
         var md=MessageDigest.getInstance("SHA-256");

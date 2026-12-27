@@ -74,8 +74,11 @@ final class RoomDiscovery {
         var targets=new HashSet<InetAddress>();
         for(var nic:Collections.list(NetworkInterface.getNetworkInterfaces())){
             if(!nic.isUp()||nic.isLoopback())continue;
-            for(var a:nic.getInterfaceAddresses())
-                if(a.getAddress().isSiteLocalAddress()&&a.getBroadcast()!=null)targets.add(a.getBroadcast());
+            for(var a:nic.getInterfaceAddresses()){
+                if(!a.getAddress().isSiteLocalAddress())continue;
+                if(a.getBroadcast()!=null)targets.add(a.getBroadcast());
+                if(a.getAddress() instanceof Inet4Address)targets.add(a.getAddress());
+            }
         }
         return query(targets,DISCOVERY_PORTS,1500);
     }
