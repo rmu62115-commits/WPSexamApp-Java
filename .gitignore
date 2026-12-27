@@ -1,0 +1,11 @@
+/target/
+/data/
+/student-data/
+/.idea/
+*.iml
+*.log
+*.p12
+*.jks
+.env
+*.key
+/backup/
