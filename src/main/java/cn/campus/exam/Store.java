@@ -7,6 +7,7 @@ import static cn.campus.exam.Models.*;
 @Mapper
 public interface Store {
     @Select("select * from people where username=#{username} and role in ('STUDENT','TEACHER')") User user(String username);
+    @Select("select count(*)>0 from people where username=#{username}") boolean userExists(String username);
     @Select("select username,name,clazz,role from people where role in ('STUDENT','TEACHER') order by role,clazz,username") List<User> users();
     @Select("select distinct clazz from people where role='STUDENT' order by clazz") List<String> classes();
     @Select("select count(*) from people where role in ('STUDENT','TEACHER')") int userCount();

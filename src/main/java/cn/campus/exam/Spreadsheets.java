@@ -29,7 +29,9 @@ final class Spreadsheets {
         try{
             String name=Objects.toString(file.getOriginalFilename(),"").toLowerCase(Locale.ROOT);
             if(name.endsWith(".xlsx")){
-                try(var wb=new XSSFWorkbook(file.getInputStream())){
+                byte[] bytes=file.getBytes();
+                GradingArchive.read(bytes,true);
+                try(var wb=new XSSFWorkbook(new ByteArrayInputStream(bytes))){
                     Sheet sheet=wb.getSheetAt(0);
                     var fmt=new DataFormatter(Locale.ROOT);
                     for(var r:sheet){
@@ -55,7 +57,7 @@ final class Spreadsheets {
                     }
                 }
             }
-        }catch(Failure e){throw e;}catch(Exception e){throw new Failure(400,"无法读取名单，请检查文件格式");}
+        }catch(Failure e){throw e;}catch(GradingChecks.Rejected e){throw new Failure(400,e.getMessage());}catch(Exception e){throw new Failure(400,"无法读取名单，请检查文件格式");}
         return result;
     }
     private static String time(Long ms){
@@ -110,7 +112,7 @@ final class Spreadsheets {
                 }
             }
             for(var miss:monitor.errors())line(stats,miss.type(),miss.label(),miss.count());
-            main.setAutoFilter(new CellRangeAddress(0,main.getLastRowNum(),0,17));
+            main.setAutoFilter(new CellRangeAddress(0,main.getLastRowNum(),0,19));
             details.setAutoFilter(new CellRangeAddress(0,details.getLastRowNum(),0,10));
             stats.setAutoFilter(new CellRangeAddress(0,stats.getLastRowNum(),0,2));
             wb.write(output);return output.toByteArray();

@@ -16,7 +16,31 @@ import static cn.campus.exam.Models.User;
 @EnableScheduling
 final class LiveHub implements SmartInitializingSingleton {
     static final long AGE=45000;
-    private record Peer(HttpSession http,User user){}
+    private static final class Peer {
+        final HttpSession http;
+        final User user;
+        private final Deque<String> queue=new ArrayDeque<>();
+        private boolean sending;
+        Peer(HttpSession http,User user){this.http=http;this.user=user;}
+        synchronized void send(Session ws,String topic){
+            if(!ws.isOpen()){disconnect(ws);return;}
+            if(!queue.contains(topic))queue.addLast(topic);
+            if(!sending){sending=true;next(ws);}
+        }
+        private void next(Session ws){
+            String msg=queue.pollFirst();
+            if(msg==null){sending=false;return;}
+            try{
+                ws.getAsyncRemote().sendText(msg,result->{
+                    if(!result.isOK()){disconnect(ws);return;}
+                    synchronized(this){next(ws);}
+                });
+            }catch(IllegalStateException ex){
+                sending=false;
+                disconnect(ws);
+            }
+        }
+    }
     private record Beat(String student,long at){}
     private record Notice(String topic,Set<String> recipients){}
     private final Map<Session,Peer> peers=new ConcurrentHashMap<>();
@@ -47,8 +71,9 @@ final class LiveHub implements SmartInitializingSingleton {
                     socket.setMaxTextMessageBufferSize(32);
                     socket.getAsyncRemote().setSendTimeout(4000);
                     socket.addMessageHandler(String.class,text->{if(!"keep".equals(text))disconnect(socket);});
-                    hub.peers.put(socket,new Peer(http,user));
-                    socket.getAsyncRemote().sendText("READY");
+                    var peer=new Peer(http,user);
+                    hub.peers.put(socket,peer);
+                    peer.send(socket,"READY");
                     return;
                 }
             }catch(IllegalStateException ignored){}
@@ -66,7 +91,7 @@ final class LiveHub implements SmartInitializingSingleton {
     }
     void forget(HttpSession session){
         if(beats.remove(session.getId())!=null)staff();
-        peers.forEach((ws,p)->{if(p.http().getId().equals(session.getId()))disconnect(ws);});
+        peers.forEach((ws,p)->{if(p.http.getId().equals(session.getId()))disconnect(ws);});
     }
     Set<String> online(){
         long cutoff=System.currentTimeMillis()-AGE;
@@ -91,9 +116,9 @@ final class LiveHub implements SmartInitializingSingleton {
         if(events.isEmpty())return;
         peers.forEach((ws,p)->{
             try{
-                if(!ws.isOpen()||p.http().getAttribute("who")!=p.user()){disconnect(ws);return;}
-                for(var n:events)if(p.user().isTeacher()||n.recipients().contains(p.user().username))
-                    ws.getAsyncRemote().sendText(n.topic(),result->{if(!result.isOK())disconnect(ws);});
+                if(!ws.isOpen()||p.http.getAttribute("who")!=p.user){disconnect(ws);return;}
+                for(var n:events)if(p.user.isTeacher()||n.recipients().contains(p.user.username))
+                    p.send(ws,n.topic());
             }catch(IllegalStateException ex){disconnect(ws);}
         });
     }

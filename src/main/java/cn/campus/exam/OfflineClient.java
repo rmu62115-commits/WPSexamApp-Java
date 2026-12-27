@@ -322,9 +322,14 @@ public final class OfflineClient {
             long id=entry.path("id").asLong();
             work(web,"正在下载并核验素材，请稍候…",()->{
                 Path folder=choiceOnly?Files.createTempDirectory(base,"quiz-"):OfflineFiles.prepare(base,api.materials(id));
-                OfflineAttempt job=OfflineAttempt.create(vault,api.server,user,folder,api.start(id));
-                jobs.add(0,job);
-                return job;
+                try {
+                    OfflineAttempt job=OfflineAttempt.create(vault,api.server,user,folder,api.start(id));
+                    jobs.add(0,job);
+                    return job;
+                } catch (Exception e) {
+                    deleteQuietly(folder);
+                    throw e;
+                }
             },this::exam);
         } finally { listing=true; poll=System.currentTimeMillis()+10000; }
     }
@@ -430,9 +435,26 @@ public final class OfflineClient {
     }
     private void sendAll() {
         for (var j:jobs) if (j.data.phase==QUEUED) {
-            try { j.sync(); }
+            try {
+                j.sync();
+                cleanupQuizFolder(j);
+            }
             catch (Exception e) { j.syncError=message(e); }
         }
+    }
+    private void cleanupQuizFolder(OfflineAttempt job) {
+        if (job.data.phase!=SYNCED || job.data.folder==null) return;
+        try {
+            Path folder=Path.of(job.data.folder).toAbsolutePath().normalize();
+            if (vault.root.equals(folder.getParent()) && folder.getFileName().toString().startsWith("quiz-"))
+                deleteQuietly(folder);
+        } catch (Exception ignored) {}
+    }
+    private static void deleteQuietly(Path dir) {
+        if (dir==null || !Files.exists(dir)) return;
+        try (var walk=Files.walk(dir)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(p->{ try { Files.deleteIfExists(p); } catch (Exception ignored) {} });
+        } catch (Exception ignored) {}
     }
 
     private void update(OfflineAttempt job) {

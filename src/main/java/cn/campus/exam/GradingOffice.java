@@ -67,11 +67,12 @@ final class GradingOffice implements Closeable {
     private static void word(XWPFDocument doc, Rule r) {
         var paragraphs=doc.getParagraphs();
         switch (r.type()) {
-            case "WORD_CONTAINS" -> require(paragraphs.stream().anyMatch(p -> !r.expected().isBlank()
-                    && p.getText().contains(r.expected())), "正文未找到「"+shortText(r.expected())+"」");
+            case "WORD_CONTAINS" -> require(wordTexts(doc).stream().anyMatch(text -> !r.expected().isBlank()
+                    && text.contains(r.expected())), "正文未找到「"+shortText(r.expected())+"」");
             case "WORD_NOT_CONTAINS" -> {
-                require(paragraphs.stream().anyMatch(p->!p.getText().isBlank()),"正文为空");
-                require(paragraphs.stream().noneMatch(p->p.getText().contains(r.expected())),
+                var texts=wordTexts(doc);
+                require(texts.stream().anyMatch(text->!text.isBlank()),"正文为空");
+                require(texts.stream().noneMatch(text->text.contains(r.expected())),
                         "正文仍有「"+shortText(r.expected())+"」");
             }
             case "WORD_IMAGE" -> images(doc.getAllPictures().size(),r);
@@ -92,7 +93,7 @@ final class GradingOffice implements Closeable {
                 switch (r.type()) {
                     case "WORD_TEXT" -> match(r,p.getText());
                     case "WORD_ALIGN" -> token(r,p.getAlignment().name());
-                    case "WORD_INDENT" -> number(r,p.getIndentationFirstLine()/20.0);
+                    case "WORD_INDENT" -> number(r,firstLineIndent(p));
                     case "WORD_LINE" -> {
                         require(p.getSpacingLineRule()==LineSpacingRule.AUTO,"行距没有设置为倍数");
                         number(r,p.getSpacingBetween());
@@ -126,6 +127,33 @@ final class GradingOffice implements Closeable {
                 }
             }
         }
+    }
+    private static List<String> wordTexts(XWPFDocument doc) {
+        var texts=new ArrayList<String>();
+        for(var p:doc.getParagraphs()) texts.add(p.getText());
+        for(var t:doc.getTables()) collectTableTexts(t,texts);
+        return texts;
+    }
+    private static void collectTableTexts(XWPFTable table,List<String> texts) {
+        for(var row:table.getRows()) for(var cell:row.getTableCells()) {
+            for(var p:cell.getParagraphs()) texts.add(p.getText());
+            for(var nested:cell.getTables()) collectTableTexts(nested,texts);
+        }
+    }
+    private static Double firstLineIndent(XWPFParagraph p) {
+        int twips=p.getIndentationFirstLine();
+        if(twips>=0) return twips/20.0;
+        var pPr=p.getCTP().getPPr();
+        var ind=pPr==null ? null : pPr.getInd();
+        var chars=ind==null ? null : ind.getFirstLineChars();
+        if(chars!=null && chars.signum()>0) {
+            Double size=null;
+            for(var run:p.getRuns()) {
+                if(!run.text().isBlank() && run.getFontSizeAsDouble()!=null) { size=run.getFontSizeAsDouble(); break; }
+            }
+            if(size!=null) return Math.round(chars.doubleValue()*size)/100.0;
+        }
+        return twips/20.0;
     }
     private static void images(int count,Rule r) {
         int n=r.expected().isBlank()?1:Integer.parseInt(r.expected());

@@ -1,6 +1,6 @@
 package cn.campus.exam;
 
-import jakarta.servlet.http.HttpSession;
+import jakarta.servlet.http.*;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.http.*;
@@ -126,12 +126,16 @@ public class ExamController {
         allowed(me.isTeacher());
         return file(Spreadsheets.report(service.monitor(id),service),"班级成绩与扣分明细-"+id+".xlsx");
     }
-    @GetMapping("/backup") ResponseEntity<byte[]> backup(@RequestAttribute User me) throws Exception{
+    @GetMapping("/backup") void backup(@RequestAttribute User me,HttpServletResponse res) throws Exception{
         allowed(me.isTeacher());
         Path path=Files.createTempFile("campus-", ".zip");
         try{
             store.backup(path.toString());
-            return file(Files.readAllBytes(path),"机房数据库-"+System.currentTimeMillis()+".zip");
+            String encoded=URLEncoder.encode("机房数据库-"+System.currentTimeMillis()+".zip",StandardCharsets.UTF_8).replace("+","%20");
+            res.setContentType("application/zip");
+            res.setContentLengthLong(Files.size(path));
+            res.setHeader("Content-Disposition","attachment; filename*=UTF-8''"+encoded);
+            Files.copy(path,res.getOutputStream());
         }finally{Files.deleteIfExists(path);}
     }
 }

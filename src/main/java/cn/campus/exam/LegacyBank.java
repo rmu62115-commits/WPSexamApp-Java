@@ -99,7 +99,10 @@ record LegacyBank(String name,List<Rule> rules,byte[] materials) {
                     if(r.text().isBlank())continue;
                     if(r.isBold())add(out,"WORD_BOLD",path,n,"true",title+"加粗");
                     add(out,"WORD_SIZE",path,n,r.getFontSizeAsDouble(),title+"设为 "+r.getFontSizeAsDouble()+" 磅");
-                    add(out,"WORD_FONT",path,n,r.getFontFamily(),title+"字体设为 "+r.getFontFamily());
+                    String east=r.getFontFamily(XWPFRun.FontCharRange.eastAsia);
+                    boolean chinese=r.text().codePoints().anyMatch(c->Character.UnicodeScript.of(c)==Character.UnicodeScript.HAN);
+                    String font=chinese && east!=null ? east : r.getFontFamily();
+                    add(out,"WORD_FONT",path,n,font,title+"字体设为 "+font);
                     add(out,"WORD_COLOR",path,n,r.getColor(),title+"字体颜色设为 "+r.getColor());
                     break;
                 }

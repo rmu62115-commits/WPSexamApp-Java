@@ -289,7 +289,7 @@ async function dashboard(main,key,archive){
  let status='all',busy=false;
  function paint(){
   const done=exams.filter(e=>e.myAttempt?.status==='SUBMITTED');
-  const states=student()?{all:'全部',open:'待参加',active:'作答中',soon:'待开始',late:'待同步'}:{all:'全部',open:'开放中',soon:'待开始'};
+  const states=student()?{all:'全部',open:'待参加',active:'作答中',soon:'待开始',late:'待同步',closed:'已关闭'}:{all:'全部',open:'开放中',soon:'待开始'};
   const collection=exams.filter(e=>student()?(e.myAttempt?.status==='SUBMITTED')===archive:archive||!e.closed);
   const clazz=$('#classFilter');
   if(clazz){
@@ -550,7 +550,7 @@ async function sendAnswer(a){
  syncing.add(a.id);
  try{
   const data=new FormData();
-  if(a.file)data.append('file',a.file,a.file.name);
+  if(a.file)data.append('file',a.file,a.fileName||a.file.name||'work.zip');
   data.append('answers',JSON.stringify(a.answers||{}));data.append('logs',a.logs);data.append('auto',String(a.auto));
   const response=await api(`/attempts/${a.id}/submit`,data,{'X-Submit-Token':a.token},true);
   if(response?.attempt?.id!==a.id||response.attempt.status!=='SUBMITTED'||
@@ -755,7 +755,8 @@ function answerPage(main,e,a){
   if(await keepLocal(a)&&current===a&&!a.queued)$('#storage').textContent='已保存当前选择';
  });
  const display=()=>{
-  $('#filename').textContent=a.file?`${a.file.name} · ${Math.ceil(a.file.size/1024)} KB`:'选择答卷';
+  const fname=a.fileName||a.file?.name;
+  $('#filename').textContent=a.file?`${fname} · ${Math.ceil(a.file.size/1024)} KB`:'选择答卷';
   drop.classList.toggle('loaded',!!a.file);
  };
  function lockAnswer(){
@@ -770,7 +771,7 @@ function answerPage(main,e,a){
    a.queued=true;a.auto=auto;
    logEntry(a,(auto?'到时自动提交':'手动提交')+
     (questions?` 选择题已答 ${answered()} / ${questions} 道`:'')+
-    (fileTask?(a.file?' '+a.file.name:' 未附操作答卷'):''));
+    (fileTask?(a.file?' '+(a.fileName||a.file.name):' 未附操作答卷'):''));
   }
   dialog.close();lockAnswer();
   const cached=await keepLocal(a);
@@ -783,7 +784,11 @@ function answerPage(main,e,a){
   if(!file||a.queued)return;
   if(now()>=a.deadline){submit(true);return}
   if(!/\.zip$/i.test(file.name)||file.size>20*1024*1024||!file.size){toast('请选择不超过 20 MB 的非空 ZIP 文件');return}
-  a.file=file;logEntry(a,'选择答卷 '+file.name);display();
+  let snapshot;
+  try{snapshot=new Blob([await file.arrayBuffer()],{type:file.type||'application/zip'})}
+  catch{toast('无法读取所选文件，请关闭占用程序后重新选择');return}
+  if(a.queued||current!==a)return;
+  a.file=snapshot;a.fileName=file.name;logEntry(a,'选择答卷 '+file.name);display();
   if(await keepLocal(a)&&a===current&&!a.queued)$('#storage').textContent='答卷已缓存在此浏览器，尚未交卷。';
  }
  fileEl.onchange=()=>{choose(fileEl.files[0]);fileEl.value=''};
@@ -791,7 +796,7 @@ function answerPage(main,e,a){
  button.onclick=()=>{
   if(a.queued)return submit(a.auto);
   const summary=(questions?`<p>选择题已答 ${answered()} / ${questions} 道，未作答的题目不得分。</p>`:'')+
-    (fileTask?(a.file?`<p>操作答卷　${h(a.file.name)}</p>`:note('尚未选择 ZIP，操作题将得 0 分。','warn')):'');
+    (fileTask?(a.file?`<p>操作答卷　${h(a.fileName||a.file.name)}</p>`:note('尚未选择 ZIP，操作题将得 0 分。','warn')):'');
   confirmBox('确认交卷',summary+'<p>答卷将点对点上传至教师机。提交后不可修改，请等待成绩回执。</p>','确认交卷',()=>submit(false));
  };
  display();
@@ -856,9 +861,9 @@ async function usersPage(main,key){
  }
  $('#search').oninput=fill;$('#role').onchange=fill;fill();
  activate('add',()=>{
-  popup('新增账号',`<form><label>账号角色<select name="role">${opts(roles)}</select></label>${input('name','姓名','required maxlength="50"')}${input('username','学号 / 账号','required maxlength="50" pattern="[^\\s]+" autocomplete="off"')}<div id="extra"></div>${foot('创建账号')}</form>`);
+  popup('新增账号',`<form><label>账号角色<select name="role">${opts(roles)}</select></label>${input('name','姓名','required maxlength="100"')}${input('username','学号 / 账号','required maxlength="50" pattern="[^\\s]+" autocomplete="off"')}<div id="extra"></div>${foot('创建账号')}</form>`);
   const form=$('form',dialog);
-  const change=()=>$('#extra').innerHTML=form.elements.role.value==='STUDENT'?input('clazz','班级','required maxlength="50"'):input('password','初始密码','type="password" minlength="8" maxlength="72" required autocomplete="new-password"');
+  const change=()=>$('#extra').innerHTML=form.elements.role.value==='STUDENT'?input('clazz','班级','required maxlength="100"'):input('password','初始密码','type="password" minlength="8" maxlength="72" required autocomplete="new-password"');
   form.elements.role.onchange=change;change();
   submitForm(form,async v=>{await api('/users',v);toast('账号已创建');navigate()});
  });

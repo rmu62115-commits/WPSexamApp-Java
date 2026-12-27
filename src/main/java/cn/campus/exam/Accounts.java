@@ -47,7 +47,7 @@ class Accounts {
         u.name=field(form.name(),"姓名",100);
         u.clazz=u.isStudent()?field(form.clazz(),"班级",100):"";
         if(!u.isStudent()) u.passwordHash=hash(form.password());
-        check(store.user(u.username)==null,"账号已存在："+u.username);
+        check(!store.userExists(u.username),"账号已存在："+u.username);
         store.addUser(u);
         return u;
     }
@@ -59,7 +59,9 @@ class Accounts {
     }
     void change(User me,String old,String replacement){
         allowed(me.isTeacher());
-        check(old!=null && encoder.matches(old,store.user(me.username).passwordHash),"当前密码不正确");
+        var user=store.user(me.username);
+        check(old!=null && old.getBytes(StandardCharsets.UTF_8).length<=72
+                && user!=null && user.passwordHash!=null && encoder.matches(old,user.passwordHash),"当前密码不正确");
         store.changePassword(me.username,hash(replacement));
     }
 }
